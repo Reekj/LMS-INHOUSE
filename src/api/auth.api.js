@@ -12,8 +12,11 @@ export const getCurrentUser = () => {
   return api.get("/auth/me");
 };
 
-export const logoutUser = () => {
-  return api.post("/auth/logout");
+// The token is passed in because logout clears it locally before this request runs.
+export const logoutUser = (token) => {
+  return api.post("/auth/logout", null, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
 };
 
 export const uploadPhoto = (id, formData) => {
