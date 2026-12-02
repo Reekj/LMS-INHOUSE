@@ -198,7 +198,7 @@ export const useAuthStore = defineStore("auth", {
 
       if (import.meta.env.VITE_API_URL && token && !token.startsWith("dummy_")) {
         try {
-          await logoutUser();
+          await logoutUser(token);
         } catch (err) {
           console.warn("Server logout request failed:", err);
         }
