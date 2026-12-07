@@ -18,10 +18,9 @@
           <input
             v-model.trim="form.institutionCode"
             type="text"
-            placeholder="e.g. uniosun"
             autocomplete="organization"
           />
-          <small>Leave blank only for platform administrator access.</small>
+          
         </label>
 
         <label>
@@ -71,7 +70,7 @@ const auth = useAuthStore();
 const errorMessage = ref("");
 
 const form = reactive({
-  institutionCode: "uniosun",
+  institutionCode: "",
   email: "",
   password: "",
 });

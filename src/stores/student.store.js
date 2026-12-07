@@ -110,7 +110,6 @@ function timeToMinutes(value) {
 
 // Lectures (not tests) from the student's own courses over the next 7 days.
 function buildTimetable(calendarEvents, courses) {
-  const lectures = calendarEvents.filter((event) => event.type !== "test");
   const colorByCourse = new Map(
     courses.map((course, index) => [course.code, TIMETABLE_COLORS[index % TIMETABLE_COLORS.length]])
   );
@@ -120,18 +119,23 @@ function buildTimetable(calendarEvents, courses) {
   for (let offset = 0; offset < 7; offset += 1) {
     const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset);
     const dateKey = toDateKey(day);
-    eventsForDate(lectures, dateKey)
+    eventsForDate(calendarEvents, dateKey)
       .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime))
       .forEach((event) => {
+        const isTest = event.type === "test";
         rows.push({
           id: event.id,
           day: WEEKDAYS[day.getDay()],
           date: `${String(day.getDate()).padStart(2, "0")}/${String(day.getMonth() + 1).padStart(2, "0")}`,
           time: event.startTime,
           courseCode: event.courseCode,
-          title: event.courseTitle || event.fullTitle,
-          venue: [event.fullTitle, event.location].filter(Boolean).join(" · "),
+          // A test is named by its own title; a lecture by its course.
+          title: isTest ? event.fullTitle : event.courseTitle || event.fullTitle,
+          venue: isTest
+            ? ["Test", event.location].filter(Boolean).join(" · ")
+            : [event.fullTitle, event.location].filter(Boolean).join(" · "),
           color: colorByCourse.get(event.courseCode) || "blue",
+          isTest,
         });
       });
   }
@@ -545,7 +549,12 @@ export const useStudentStore = defineStore("student", {
           }))
           .sort((a, b) => a.date.localeCompare(b.date));
 
-        this.timetable = buildTimetable(calendarEvents, this.courses);
+        // Timetable: lectures plus the tests still to be taken.
+        const pendingTestIds = new Set(this.tests.map((test) => `test-${test.id}`));
+        const pendingTestEvents = this.calendarEvents.filter(
+          (event) => event.type === "test" && pendingTestIds.has(event.id)
+        );
+        this.timetable = buildTimetable([...calendarEvents, ...pendingTestEvents], this.courses);
         this.deadlines = buildDeadlines(this.tests, this.assignments);
         this.persist();
       } catch (err) {
