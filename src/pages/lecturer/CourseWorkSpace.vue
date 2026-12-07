@@ -28,7 +28,7 @@
         :course="activeCourse"
         :assignment="selectedGradeAssignment"
         :submission="selectedGradeSubmission"
-        @save="handleGradeSave"
+        :submit-grade="handleGradeSave"
         @previous="goToPreviousSubmission"
         @next="goToNextSubmission"
       />
@@ -668,6 +668,7 @@
         </div>
 
         <div class="assignment-view-body">
+          <p v-if="noSubmissionsNotice" class="no-submissions-note">{{ noSubmissionsNotice }}</p>
           <h3>{{ viewingAssignment.title }}</h3>
           <p>{{ viewingAssignment.description }}</p>
 
@@ -787,6 +788,7 @@ const assignmentModalOpen = ref(false);
 const editingAssignmentId = ref("");
 const assignmentError = ref("");
 const viewingAssignment = ref(null);
+const noSubmissionsNotice = ref("");
 const deleteTarget = ref(null);
 
 const currentLecturer = computed(() => coursesStore.currentLecturer);
@@ -1092,6 +1094,7 @@ async function saveAssignment() {
 }
 
 function viewAssignment(assignment) {
+  noSubmissionsNotice.value = "";
   viewingAssignment.value = assignment;
 }
 
@@ -1123,12 +1126,21 @@ async function deleteAssignment() {
   deleteTarget.value = null;
 }
 
-function openGradeAssignment(assignment) {
-  const submission = workspaceStore
+async function openGradeAssignment(assignment) {
+  try {
+    await workspaceStore.fetchSubmissions(assignment.id);
+  } catch (err) {
+    console.warn("Could not refresh submissions:", err);
+  }
+
+  // Start with the first submission that still needs a grade.
+  const submissions = workspaceStore
     .getSubmissionsByAssignment(assignment.id)
-    .find((item) => item.status !== "Pending");
+    .filter((item) => item.status !== "Pending");
+  const submission = submissions.find((item) => item.status !== "Graded") || submissions[0];
 
   if (!submission) {
+    noSubmissionsNotice.value = "No students have submitted this assignment yet.";
     viewingAssignment.value = assignment;
     return;
   }
@@ -1143,7 +1155,7 @@ function openGradeAssignment(assignment) {
 }
 
 function handleGradeSave(payload) {
-  workspaceStore.gradeSubmission(payload.submissionId, {
+  return workspaceStore.gradeSubmission(payload.submissionId, {
     score: payload.score,
     feedback: payload.feedback,
   });
@@ -2675,6 +2687,17 @@ watch(
   margin: 0 0 20px;
   color: #64748b;
   line-height: 1.55;
+}
+
+.assignment-view-body > .no-submissions-note {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid #fcd34d;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 13px;
+  font-weight: 700;
 }
 
 .assignment-detail-grid {

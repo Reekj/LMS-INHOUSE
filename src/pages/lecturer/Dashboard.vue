@@ -54,7 +54,7 @@
           <template v-if="timetableLectures.length > 0">
             <article 
               v-for="lecture in timetableLectures" 
-              :key="lecture.code" 
+              :key="lecture.key" 
               class="lecture-card" 
               :class="lecture.borderClass"
               style="flex: 1;"
@@ -80,7 +80,7 @@
 
           <div
             v-for="deadline in deadlines"
-            :key="deadline.title"
+            :key="deadline.key"
             class="deadline-row"
           >
             <div class="deadline-date">
@@ -93,6 +93,8 @@
               <p>{{ deadline.time }}</p>
             </div>
           </div>
+
+          <p v-if="deadlines.length === 0" class="deadline-empty">No upcoming deadlines.</p>
         </aside>
 
         <section class="announcements-card">
@@ -135,6 +137,8 @@ import { useAuthStore } from "../../stores/auth.store";
 import { getAllUsers } from "../../api/user.api";
 import { getCourses } from "../../api/course.api";
 import { getEvents } from "../../api/event.api";
+import { getCourseAssignments, getSubmissions } from "../../api/assignment.api";
+import { eventsForDate } from "../../utils/calendarEvents";
 
 const authStore = useAuthStore();
 const broadcasts = ref([]);
@@ -156,6 +160,68 @@ const formattedDate = computed(() => {
 
 const deadlines = ref([]);
 
+const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+const BORDER_THEMES = ["purple-border", "green-border", "blue-border"];
+
+function localDateKey(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function formatTime12h(value) {
+  if (!value) return "";
+  if (value.includes("AM") || value.includes("PM")) return value;
+  const [rawHour, minute] = value.split(":");
+  let hour = Number(rawHour);
+  const period = hour >= 12 ? "PM" : "AM";
+  if (hour === 0) hour = 12;
+  if (hour > 12) hour -= 12;
+  return `${hour}:${minute} ${period}`;
+}
+
+function timeToMinutes(value) {
+  const match = String(value || "").match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+  if (!match) return 0;
+  let hour = Number(match[1]) % 12;
+  if (match[3]?.toUpperCase() === "PM" || (!match[3] && Number(match[1]) >= 12)) hour += 12;
+  return hour * 60 + Number(match[2]);
+}
+
+function eventType(title) {
+  const lowered = String(title || "").toLowerCase();
+  if (lowered.includes("test")) return "Test";
+  if (lowered.includes("assignment") || lowered.includes("due")) return "Assignment";
+  return "Lecture";
+}
+
+// Ungraded submissions on assignments this lecturer created in their courses.
+// The submissions endpoint only answers for the assignment's creator.
+async function countUngradedSubmissions(courseIds, lecturerId) {
+  const assignmentResults = await Promise.allSettled(
+    courseIds.map((courseId) => getCourseAssignments(courseId))
+  );
+  const myAssignments = new Map();
+  assignmentResults.forEach((result) => {
+    if (result.status !== "fulfilled") return;
+    (result.value.data?.assignments || []).forEach((a) => {
+      if (String(a.createdBy) === String(lecturerId)) myAssignments.set(String(a._id), a);
+    });
+  });
+
+  const submissionResults = await Promise.allSettled(
+    [...myAssignments.keys()].map((id) => getSubmissions(id))
+  );
+  const ungraded = submissionResults.reduce((total, result) => {
+    if (result.status !== "fulfilled") return total;
+    const submissions = result.value.data?.submissions || [];
+    return total + submissions.filter((s) => s.score === undefined || s.score === null).length;
+  }, 0);
+
+  return { ungraded, assignments: [...myAssignments.values()] };
+}
+
 onMounted(async () => {
   try {
     const [broadcastsRes, coursesRes, usersRes, eventsRes] = await Promise.all([
@@ -171,93 +237,80 @@ onMounted(async () => {
 
     const allCourses = coursesRes.data.courses || [];
     const allUsers = usersRes.data.users || [];
+    const lecturerId = authStore.user?.id || authStore.user?._id || "";
 
-    // 1. Filter courses assigned to this lecturer
+    // 1. Courses assigned to this lecturer
     const lecturerName = authStore.user?.name || "";
     const myCourses = allCourses.filter(c => c.lecturer === lecturerName);
+    const myCourseIds = new Set(myCourses.map(c => String(c._id)));
     courseCount.value = myCourses.length;
 
-    // 2. Count unique students enrolled in these courses
-    const myCourseIds = myCourses.map(c => c._id);
-    const enrolledStudents = allUsers.filter(u => 
-      u.role === "student" && 
-      Array.isArray(u.enrolledCourses) && 
-      u.enrolledCourses.some(ecId => myCourseIds.includes(ecId))
-    );
-    studentCount.value = enrolledStudents.length;
+    // 2. Unique students enrolled in these courses
+    studentCount.value = allUsers.filter(u =>
+      u.role === "student" &&
+      Array.isArray(u.enrolledCourses) &&
+      u.enrolledCourses.some(id => myCourseIds.has(String(id?._id || id)))
+    ).length;
 
-    // 3. Pending submissions count
-    toGradeCount.value = myCourses.length * 3;
+    // 3. Events for this lecturer's courses only (the API returns the whole institution's)
+    const myEvents = (eventsRes.data.events || [])
+      .filter(e => myCourseIds.has(String(e.course?._id || e.course)) ||
+        String(e.lecturer?._id || e.lecturer) === String(lecturerId))
+      .map(e => ({
+        ...e,
+        id: e._id,
+        date: String(e.date || "").split("T")[0],
+        recurrenceEndDate: String(e.recurrenceEndDate || "").split("T")[0],
+        frequency: e.frequency || "once",
+      }));
 
-    // 4. Timetable lectures from calendar events or courses catalog
-    const formatTime12h = (value) => {
-      if (!value) return "";
-      if (value.includes("AM") || value.includes("PM")) return value;
-      const [rawHour, minute] = value.split(":");
-      let hour = Number(rawHour);
-      const period = hour >= 12 ? "PM" : "AM";
-      if (hour === 0) hour = 12;
-      if (hour > 12) hour -= 12;
-      return `${hour}:${minute} ${period}`;
-    };
+    // 4. Today's timetable, including recurring events. No placeholder lectures.
+    const todayKey = localDateKey(new Date());
+    timetableLectures.value = eventsForDate(myEvents, todayKey)
+      .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime))
+      .map((e, i) => ({
+        key: e.id,
+        code: e.course?.courseCode || "",
+        title: e.title,
+        level: e.course?.level || "",
+        type: eventType(e.title),
+        time: formatTime12h(e.startTime),
+        location: e.locationDetails || "Online",
+        borderClass: BORDER_THEMES[i % BORDER_THEMES.length]
+      }));
 
-    const getTypeFromTitle = (title) => {
-      const lowered = String(title || "").toLowerCase();
-      if (lowered.includes("test")) return "Test";
-      if (lowered.includes("assignment") || lowered.includes("due")) return "Assignment";
-      return "Lecture";
-    };
+    // 5. Real ungraded submissions
+    const { ungraded, assignments } = await countUngradedSubmissions([...myCourseIds], lecturerId);
+    toGradeCount.value = ungraded;
 
-    const todayStr = new Date().toISOString().split('T')[0];
-    const todayEvents = (eventsRes.data.events || []).filter(e => e.date === todayStr);
+    // 6. Upcoming deadlines: assignment due dates and events from today on
+    const upcoming = [
+      ...assignments
+        .filter(a => a.dueDate)
+        .map(a => ({
+          key: `a-${a._id}`,
+          date: new Date(a.dueDate),
+          title: `${a.title} due`,
+          time: a.dueTime ? formatTime12h(a.dueTime) : "Assignment deadline",
+        })),
+      ...myEvents.map(e => ({
+        key: `e-${e._id}`,
+        date: new Date(`${e.date}T00:00:00`),
+        title: e.title,
+        time: [formatTime12h(e.startTime), e.course?.courseCode].filter(Boolean).join(" · ") || "All day event",
+      })),
+    ]
+      .filter(item => !Number.isNaN(item.date.getTime()) && localDateKey(item.date) >= todayKey)
+      .sort((a, b) => a.date - b.date)
+      .slice(0, 3);
 
-    if (todayEvents.length > 0) {
-      timetableLectures.value = todayEvents.map((e, i) => {
-        const themes = ["purple-border", "green-border", "blue-border"];
-        const courseCode = e.course?.courseCode || "";
-        const type = getTypeFromTitle(e.title);
-        return {
-          code: courseCode,
-          title: e.title,
-          level: e.course?.level || "100L",
-          type,
-          time: formatTime12h(e.startTime),
-          location: e.locationDetails || "Online",
-          borderClass: themes[i % themes.length]
-        };
-      });
-    } else {
-      timetableLectures.value = myCourses.slice(0, 2).map((c, i) => {
-        const themes = ["purple-border", "green-border"];
-        return {
-          code: c.courseCode,
-          title: c.title,
-          level: c.level || "100L",
-          type: "Lecture",
-          time: i === 0 ? "10:00 AM" : "2:00 PM",
-          location: "LT Block",
-          borderClass: themes[i % themes.length]
-        };
-      });
-    }
-
-    // 5. Deadlines from Calendar Events
-    if (eventsRes.data && eventsRes.data.events) {
-      const list = [];
-      const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-      eventsRes.data.events.slice(0, 3).forEach(e => {
-        const date = new Date(e.date || Date.now());
-        list.push({
-          day: date.getDate().toString(),
-          month: months[date.getMonth()],
-          title: e.title,
-          time: e.description || "All day event"
-        });
-      });
-      if (list.length > 0) {
-        deadlines.value = list;
-      }
-    }
+    deadlines.value = upcoming.map(item => ({
+      key: item.key,
+      day: String(item.date.getDate()),
+      month: MONTHS[item.date.getMonth()],
+      title: item.title,
+      time: item.time,
+    }));
   } catch (err) {
     console.error("Failed to load dashboard data:", err);
   }
@@ -430,6 +483,12 @@ onMounted(async () => {
   background: #fff;
   padding: 22px 20px;
   transition: 0.22s ease;
+}
+
+.deadline-empty {
+  margin: 8px 0 0;
+  color: #64748b;
+  font-size: 13px;
 }
 
 .deadline-row {

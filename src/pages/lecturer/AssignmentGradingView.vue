@@ -28,23 +28,33 @@
         <section class="submitted-work-card">
           <h2>SUBMITTED WORK</h2>
 
-          <h3>{{ submittedWork.title }}</h3>
+          <h3>{{ submission.fileName || assignment.title }}</h3>
 
           <div class="submission-divider"></div>
 
-          <article
-            v-for="section in submittedWork.sections"
-            :key="section.heading"
-            class="submitted-section"
-          >
-            <h4>{{ section.heading }}</h4>
-            <p>{{ section.body }}</p>
-          </article>
+          <p class="submitted-section">
+            Submitted by {{ submission.submittedBy || submission.studentName }}
+            <template v-if="submission.submittedAt"> on {{ submission.submittedAt }}</template>.
+          </p>
+          <p v-if="!hasFileLinks" class="submitted-section file-unavailable">
+            The file can't be opened from here right now. File storage may not be set up on this server.
+          </p>
         </section>
 
         <div class="submission-file-actions">
-          <button type="button" class="view-pdf-btn">View Full PDF</button>
-          <button type="button" class="download-submission-btn">Download</button>
+          <a
+            v-if="hasFileLinks"
+            class="view-pdf-btn"
+            :href="submission.viewUrl"
+            target="_blank"
+            rel="noopener"
+          >View File</a>
+          <a
+            v-if="hasFileLinks"
+            class="download-submission-btn"
+            :href="submission.downloadUrl"
+            rel="noopener"
+          >Download</a>
         </div>
       </main>
 
@@ -104,13 +114,13 @@
         <button
           type="button"
           class="save-grade-main-btn"
-          :disabled="submission.status === 'Pending'"
+          :disabled="submission.status === 'Pending' || isSaving"
           @click="saveGrade"
         >
-          Save Grade →
+          {{ isSaving ? "Saving..." : "Save Grade →" }}
         </button>
 
-        <p v-if="saveMessage" class="save-message">{{ saveMessage }}</p>
+        <p v-if="saveMessage" class="save-message" :class="{ 'save-error': saveFailed }">{{ saveMessage }}</p>
       </aside>
     </div>
   </section>
@@ -132,22 +142,22 @@ const props = defineProps({
     type: Object,
     required: true,
   },
+  // Resolves to { success, message } once the server has (or hasn't) saved the grade.
+  submitGrade: {
+    type: Function,
+    required: true,
+  },
 });
 
-const emit = defineEmits(["save", "previous", "next"]);
+defineEmits(["previous", "next"]);
 
 const scoreDraft = ref(Number(props.submission.score) || 0);
 const feedbackDraft = ref(props.submission.feedback || "");
 const saveMessage = ref("");
+const saveFailed = ref(false);
+const isSaving = ref(false);
 
-const submittedWork = computed(() => {
-  return (
-    props.submission.submittedWork || {
-      title: props.assignment.title,
-      sections: [],
-    }
-  );
-});
+const hasFileLinks = computed(() => Boolean(props.submission.viewUrl && props.submission.downloadUrl));
 
 const groupMembers = computed(() => props.submission.members || []);
 
@@ -172,6 +182,7 @@ watch(
     scoreDraft.value = Number(props.submission.score) || 0;
     feedbackDraft.value = props.submission.feedback || "";
     saveMessage.value = "";
+    saveFailed.value = false;
   }
 );
 
@@ -182,19 +193,28 @@ function clampScore() {
   if (Number(scoreDraft.value) > max) scoreDraft.value = max;
 }
 
-function saveGrade() {
+async function saveGrade() {
   clampScore();
+  isSaving.value = true;
+  saveMessage.value = "";
 
-  emit("save", {
+  const result = await props.submitGrade({
     submissionId: props.submission.id,
     score: scoreDraft.value,
     feedback: feedbackDraft.value,
   });
 
+  isSaving.value = false;
+  saveFailed.value = !result?.success;
+  if (!result?.success) {
+    saveMessage.value = result?.message || "Could not save the grade.";
+    return;
+  }
+
   saveMessage.value =
     props.assignment.type === "grouped"
       ? "Group grade saved. All group members received the same score."
-      : "Grade saved successfully.";
+      : "Grade saved. The student can now see it.";
 }
 </script>
 
@@ -491,6 +511,21 @@ function saveGrade() {
   color: #16a34a;
   font-size: 12px;
   font-weight: 900;
+}
+
+.save-message.save-error {
+  color: #dc2626;
+}
+
+.view-pdf-btn,
+.download-submission-btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.file-unavailable {
+  color: #92400e;
 }
 
 @media (max-width: 1000px) {

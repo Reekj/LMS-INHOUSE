@@ -12,6 +12,8 @@ import {
   getCourseAssignments,
   updateAssignment as updateAssignmentApi,
   deleteAssignment as deleteAssignmentApi,
+  getSubmissions,
+  gradeSubmission as gradeSubmissionApi,
 } from "../api/assignment.api";
 
 const STORAGE_KEY = "uniosun_lms_lecturer_workspace_v1";
@@ -72,7 +74,10 @@ function loadState() {
     return {
       assignments: Array.isArray(parsed.assignments) ? parsed.assignments : [],
       discussions: Array.isArray(parsed.discussions) ? parsed.discussions : [],
-      gradeBook: Array.isArray(parsed.gradeBook) ? parsed.gradeBook : [],
+      // Demo submissions had ids like "sub-<assignment>-<student>"; real ones come from the API.
+      gradeBook: Array.isArray(parsed.gradeBook)
+        ? parsed.gradeBook.filter((item) => !String(item.id).startsWith("sub-"))
+        : [],
     };
   } catch {
     return clone(defaultState);
@@ -106,32 +111,6 @@ function shuffle(items) {
   }
 
   return list;
-}
-
-function buildStudentProfile(matricNo, index = 0, leader = false) {
-  const names = [
-    "Adebayo Oluwaseun",
-    "Okafor Daniel",
-    "Bello Mariam",
-    "Eze Chinedu",
-    "Salami Tolu",
-    "Ibrahim Musa",
-    "Johnson Grace",
-    "Adeyemi Favour",
-    "Nwachukwu David",
-    "Oladipo Sarah",
-    "Usman Halima",
-    "Akinola Peter",
-  ];
-
-  const name = names[index % names.length];
-
-  return {
-    name,
-    matric: matricNo,
-    initials: getInitials(name),
-    leader,
-  };
 }
 
 function buildRandomGroups(students, groupSize) {
@@ -168,73 +147,48 @@ function buildLastDigitGroups(students) {
   }));
 }
 
-function buildSubmittedWork(assignment) {
-  return {
-    title:
-      assignment.title ||
-      "ACID Properties in Database Transaction Management",
-    fileName: `${assignment.title || "assignment-submission"}.pdf`,
-    fileUrl: "",
-    sections: [
-      {
-        heading: "1. Introduction",
-        body:
-          "Transaction management is a fundamental aspect of any robust DBMS. ACID properties ensure database integrity even during failures or concurrent access scenarios...",
-      },
-      {
-        heading: "2. Atomicity",
-        body:
-          "Atomicity ensures all operations in a transaction succeed or none do. For example, a bank transfer debiting Account A must also credit Account B; if either fails, the whole transaction rolls back...",
-      },
-    ],
-  };
+function formatSubmittedAt(value) {
+  if (!value) return "";
+  return new Date(value).toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
-function buildMockSubmissions(assignment) {
-  const students = MOCK_STUDENTS_BY_COURSE[assignment.courseId] || [];
+// Maps a submission from GET /assignments/:id/submissions to a gradebook row.
+function mapApiSubmission(submission, assignment) {
+  const group = submission.group;
+  const leaderId = String(group?.leader?._id || group?.leader || "");
+  const members = (group?.members || []).map((member) => ({
+    name: member.name || "Student",
+    matric: member.identifier || "",
+    initials: getInitials(member.name || ""),
+    leader: String(member._id) === leaderId,
+  }));
+  const hasScore = submission.score !== undefined && submission.score !== null;
 
-  if (assignment.type === "grouped") {
-    return assignment.groups.map((group, index) => {
-      const members = group.members.map((member, memberIndex) =>
-        buildStudentProfile(member, memberIndex, memberIndex === 0)
-      );
-
-      return {
-        id: `sub-${assignment.id}-${group.id}`,
-        assignmentId: assignment.id,
-        courseId: assignment.courseId,
-        groupId: group.id,
-        studentName: group.name,
-        matricNo: `${group.members.length} members`,
-        members,
-        submittedBy: members[0]?.name || "Group Leader",
-        submittedAt: index % 2 === 0 ? "2 hrs ago" : "Pending",
-        status: index % 2 === 0 ? "Submitted" : "Pending",
-        score: "",
-        feedback: "",
-        submittedWork: buildSubmittedWork(assignment),
-      };
-    });
-  }
-
-  return students.slice(0, 8).map((student, index) => {
-    const profile = buildStudentProfile(student, index, false);
-
-    return {
-      id: `sub-${assignment.id}-${student}`,
-      assignmentId: assignment.id,
-      courseId: assignment.courseId,
-      studentName: profile.name,
-      matricNo: profile.matric,
-      members: [],
-      submittedBy: profile.name,
-      submittedAt: index < 6 ? "2 hrs ago" : "Pending",
-      status: index < 6 ? "Submitted" : "Pending",
-      score: "",
-      feedback: "",
-      submittedWork: buildSubmittedWork(assignment),
-    };
-  });
+  return {
+    id: String(submission._id),
+    assignmentId: String(assignment.id),
+    courseId: assignment.courseId,
+    groupId: group ? String(group._id) : "",
+    studentName: group
+      ? `Group ${group.code || ""}`.trim()
+      : submission.student?.name || "Student",
+    matricNo: group ? `${members.length} members` : submission.student?.identifier || "",
+    members,
+    submittedBy: group?.leader?.name || submission.student?.name || "",
+    submittedAt: formatSubmittedAt(submission.submittedAt || submission.createdAt),
+    status: hasScore ? "Graded" : "Submitted",
+    score: hasScore ? submission.score : "",
+    feedback: submission.feedback || "",
+    fileName: submission.fileName || "",
+    viewUrl: submission.viewUrl || "",
+    downloadUrl: submission.downloadUrl || "",
+  };
 }
 
 function buildDefaultDiscussions(courseId) {
@@ -337,15 +291,15 @@ export const useLecturerWorkspaceStore = defineStore("lecturerWorkspace", {
     },
 
     getGradeBookByCourse: (state) => (courseId) => {
-      return state.gradeBook.filter((item) => item.courseId === courseId);
+      return state.gradeBook.filter((item) => String(item.courseId) === String(courseId));
     },
 
     getSubmissionById: (state) => (submissionId) => {
-      return state.gradeBook.find((item) => item.id === submissionId);
+      return state.gradeBook.find((item) => String(item.id) === String(submissionId));
     },
 
     getSubmissionsByAssignment: (state) => (assignmentId) => {
-      return state.gradeBook.filter((item) => item.assignmentId === assignmentId);
+      return state.gradeBook.filter((item) => String(item.assignmentId) === String(assignmentId));
     },
   },
 
@@ -546,6 +500,9 @@ export const useLecturerWorkspaceStore = defineStore("lecturerWorkspace", {
 
           this.assignments = [...fetched, ...preservedLocal, ...otherCoursesAssignments];
           this.persist();
+
+          // The API only lists submissions to the assignment's creator; others are skipped.
+          await Promise.allSettled(fetched.map((assignment) => this.fetchSubmissions(assignment.id)));
         }
       } catch (err) {
         console.warn("Failed to fetch lecturer assignments from backend:", err);
@@ -629,7 +586,6 @@ export const useLecturerWorkspaceStore = defineStore("lecturerWorkspace", {
       };
 
       this.assignments.unshift(assignment);
-      this.gradeBook.unshift(...buildMockSubmissions(assignment));
       this.persist();
 
       // Sync directly to student storage in the browser
@@ -748,11 +704,6 @@ export const useLecturerWorkspaceStore = defineStore("lecturerWorkspace", {
 
       this.assignments.splice(index, 1, updated);
 
-      this.gradeBook = this.gradeBook.filter(
-        (item) => String(item.assignmentId) !== String(assignmentId)
-      );
-      this.gradeBook.unshift(...buildMockSubmissions(updated));
-
       this.persist();
 
       try {
@@ -804,46 +755,51 @@ export const useLecturerWorkspaceStore = defineStore("lecturerWorkspace", {
       }
     },
 
-    gradeSubmission(submissionId, payload) {
-      const target = this.gradeBook.find((item) => item.id === submissionId);
+    async fetchSubmissions(assignmentId) {
+      const assignment = this.assignments.find((item) => String(item.id) === String(assignmentId));
+      if (!assignment) return;
 
-      if (!target) {
+      const res = await getSubmissions(assignmentId);
+      const rows = (res.data?.submissions || []).map((submission) =>
+        mapApiSubmission(submission, assignment)
+      );
+
+      this.gradeBook = [
+        ...rows,
+        ...this.gradeBook.filter((item) => String(item.assignmentId) !== String(assignmentId)),
+      ];
+      this.persist();
+    },
+
+    async gradeSubmission(submissionId, payload) {
+      const index = this.gradeBook.findIndex((item) => String(item.id) === String(submissionId));
+      if (index === -1) {
         return { success: false, message: "Submission not found." };
       }
 
-      const assignment = this.assignments.find(
-        (item) => item.id === target.assignmentId
-      );
-
       const score = Number(payload.score);
-      const safeScore = Number.isFinite(score) ? score : "";
+      if (!Number.isFinite(score)) {
+        return { success: false, message: "Enter a valid score." };
+      }
       const feedback = sanitizeText(payload.feedback);
 
-      if (assignment?.type === "grouped") {
-        this.gradeBook = this.gradeBook.map((item) => {
-          if (item.assignmentId !== target.assignmentId) return item;
-          if (item.groupId !== target.groupId) return item;
-
-          return {
-            ...item,
-            score: safeScore,
-            feedback,
-            status: "Graded",
-            gradedAt: new Date().toISOString(),
-          };
-        });
-      } else {
-        const index = this.gradeBook.findIndex((item) => item.id === submissionId);
-
-        this.gradeBook.splice(index, 1, {
-          ...this.gradeBook[index],
-          score: safeScore,
-          feedback,
-          status: "Graded",
-          gradedAt: new Date().toISOString(),
-        });
+      try {
+        await gradeSubmissionApi(submissionId, { score, feedback });
+      } catch (err) {
+        return {
+          success: false,
+          message: err.response?.data?.error || "Could not save the grade. Please try again.",
+        };
       }
 
+      // A group hands in one submission, so this one row covers every member.
+      this.gradeBook.splice(index, 1, {
+        ...this.gradeBook[index],
+        score,
+        feedback,
+        status: "Graded",
+        gradedAt: new Date().toISOString(),
+      });
       this.persist();
 
       return { success: true };
