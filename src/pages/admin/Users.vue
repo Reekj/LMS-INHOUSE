@@ -9,6 +9,27 @@
       <AppButton v-if="authStore.userRole === 'admin'" @click="openAddUser">Add User</AppButton>
     </div>
 
+    <div v-if="createdCredentials" class="credentials-notice" role="status">
+      <div>
+        <strong>{{ createdCredentials.name }} was created.</strong>
+        <span>
+          Share these sign-in details with them. The password won't be shown again.
+        </span>
+        <dl>
+          <dt>Login</dt>
+          <dd>{{ createdCredentials.email }}</dd>
+          <dt>Temporary password</dt>
+          <dd><code>{{ createdCredentials.password }}</code></dd>
+        </dl>
+      </div>
+      <div class="credentials-actions">
+        <AppButton type="button" variant="secondary" @click="copyCredentials">
+          {{ credentialsCopied ? "Copied" : "Copy details" }}
+        </AppButton>
+        <button type="button" class="close-btn" aria-label="Dismiss" @click="createdCredentials = null">×</button>
+      </div>
+    </div>
+
     <div class="filters-card">
       <div class="filters-row">
         <div class="search-container">
@@ -168,7 +189,35 @@
               </select>
             </label>
 
-            <label class="form-label">
+            <label v-if="modalMode === 'add'" class="form-label">
+              Temporary Password
+              <input
+                v-model="userForm.password"
+                class="form-input"
+                type="text"
+                minlength="8"
+                maxlength="64"
+                autocomplete="new-password"
+                spellcheck="false"
+                placeholder="Set a password for this user"
+              />
+              <small class="field-hint">At least 8 characters. They can change it in Settings after signing in.</small>
+            </label>
+
+            <label v-if="modalMode === 'add'" class="form-label">
+              Confirm Password
+              <input
+                v-model="userForm.confirmPassword"
+                class="form-input"
+                type="text"
+                maxlength="64"
+                autocomplete="new-password"
+                spellcheck="false"
+                placeholder="Type the password again"
+              />
+            </label>
+
+            <label v-else class="form-label">
               Last Login
               <input
                 v-model.trim="userForm.lastLogin"
@@ -329,8 +378,25 @@ const userForm = reactive({
   faculty: "",
   department: "",
   lastLogin: "Never",
+  password: "",
+  confirmPassword: "",
   isActive: true,
 });
+
+const createdCredentials = ref(null);
+const credentialsCopied = ref(false);
+
+async function copyCredentials() {
+  if (!createdCredentials.value) return;
+  const { email, password } = createdCredentials.value;
+  try {
+    await navigator.clipboard.writeText(`Login: ${email}\nTemporary password: ${password}`);
+    credentialsCopied.value = true;
+    setTimeout(() => (credentialsCopied.value = false), 2000);
+  } catch (err) {
+    console.warn("Clipboard unavailable:", err);
+  }
+}
 
 const selectableDepartments = computed(() => {
   if (!userForm.faculty) return [];
@@ -374,6 +440,8 @@ function resetForm() {
     faculty: "",
     department: "",
     lastLogin: "Never",
+    password: "",
+    confirmPassword: "",
     isActive: true,
   });
 
@@ -411,6 +479,15 @@ function closeModal() {
   resetForm();
 }
 
+function showCreatedCredentials(payload) {
+  credentialsCopied.value = false;
+  createdCredentials.value = {
+    name: payload.name,
+    email: payload.email,
+    password: userForm.password,
+  };
+}
+
 function validateUserForm() {
   if (!sanitizeText(userForm.name)) return "Full name is required.";
   if (!sanitizeText(userForm.identifier)) return "Identifier is required.";
@@ -422,6 +499,17 @@ function validateUserForm() {
   }
   if (!userForm.faculty) return "Faculty selection is required.";
   if (!userForm.department) return "Department selection is required.";
+  if (modalMode.value === "add") {
+    if (userForm.password.length < 8) {
+      return "Temporary password must be at least 8 characters.";
+    }
+    if (/\s/.test(userForm.password)) {
+      return "Temporary password can't contain spaces.";
+    }
+    if (userForm.password !== userForm.confirmPassword) {
+      return "Passwords don't match.";
+    }
+  }
 
   return "";
 }
@@ -467,11 +555,12 @@ async function handleSaveUser() {
           name: payload.name,
           identifier: payload.identifier,
           email: payload.email,
-          password: "Password123", // default temporary password
+          password: userForm.password,
           role: payload.role.toLowerCase(),
           department: payload.department
         };
         await createUser(backendPayload);
+        showCreatedCredentials(payload);
       }
 
       // Re-fetch users to keep the table fully synced with DB
@@ -514,6 +603,7 @@ async function handleSaveUser() {
         id: Date.now(),
         ...payload,
       });
+      showCreatedCredentials(payload);
     }
     closeModal();
   }
@@ -657,6 +747,8 @@ function getInitials(name) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+  /* Keep fields top-aligned when one has a hint under it and its row-mate doesn't. */
+  align-items: start;
 }
 
 .status-row {
@@ -692,6 +784,65 @@ function getInitials(name) {
   justify-content: flex-end;
   gap: 10px;
   margin-top: 24px;
+}
+
+
+.field-hint {
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.credentials-notice {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+  padding: 16px 18px;
+  border: 1px solid #86efac;
+  border-radius: 10px;
+  background: #f0fdf4;
+  color: #14532d;
+}
+
+.credentials-notice strong {
+  display: block;
+  font-size: 14px;
+}
+
+.credentials-notice span {
+  font-size: 13px;
+}
+
+.credentials-notice dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 10px 0 0;
+  font-size: 13px;
+}
+
+.credentials-notice dt {
+  font-weight: 700;
+}
+
+.credentials-notice dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.credentials-notice code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #dcfce7;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.credentials-actions {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
 }
 
 @media (max-width: 900px) {

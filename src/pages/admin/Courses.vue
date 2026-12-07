@@ -61,7 +61,7 @@
           </td>
           <td>{{ course.lecturer }}</td>
           <td>{{ course.level }}</td>
-          <td>{{ course.students }}</td>
+          <td>{{ enrolledCount(course) }}</td>
 
           <td>
             <AppBadge :type="course.status === 'Active' ? 'success' : 'warning'">
@@ -160,17 +160,6 @@
                 <option>400</option>
               </select>
             </label>
-
-            <label class="form-label">
-              Students
-              <input
-                v-model.number="courseForm.students"
-                class="form-input"
-                type="number"
-                min="0"
-                max="10000"
-              />
-            </label>
           </div>
 
           <div class="status-row">
@@ -223,7 +212,8 @@ const editingCourseId = ref(null);
 const formError = ref("");
 
 const courses = ref([]);
-const lecturers = ref([]);
+const users = ref([]);
+const lecturers = computed(() => users.value.filter((u) => u.role === "lecturer"));
 
 // Set up by the institution's admins on the Faculties & Departments page.
 const facultiesStore = useFacultiesStore();
@@ -233,24 +223,45 @@ function getFacultyFromDepartment(department) {
   return facultiesStore.facultyOf(department) || "Not assigned";
 }
 
+function mapApiCourse(c) {
+  return {
+    id: c._id,
+    code: c.courseCode,
+    title: c.title,
+    faculty: getFacultyFromDepartment(c.department),
+    department: c.department || "General",
+    lecturer: c.lecturer || "Not Assigned",
+    level: c.level || "300",
+    status: c.status === "Active" ? "Active" : "Draft",
+    isActive: c.status === "Active",
+  };
+}
+
+// Enrollment lives on each student's enrolledCourses, so the count is
+// derived from users rather than typed in on the course form.
+const studentCountByCourse = computed(() => {
+  const counts = new Map();
+  users.value
+    .filter((u) => u.role === "student" && Array.isArray(u.enrolledCourses))
+    .forEach((u) => {
+      new Set(u.enrolledCourses.map((e) => String(e?._id || e))).forEach((id) => {
+        counts.set(id, (counts.get(id) || 0) + 1);
+      });
+    });
+  return counts;
+});
+
+function enrolledCount(course) {
+  return studentCountByCourse.value.get(String(course.id)) ?? course.students ?? 0;
+}
+
 onMounted(async () => {
   await facultiesStore.fetch();
   if (import.meta.env.VITE_API_URL) {
     try {
       const res = await getCourses();
       if (res.data && res.data.courses) {
-        courses.value = res.data.courses.map(c => ({
-          id: c._id,
-          code: c.courseCode,
-          title: c.title,
-          faculty: getFacultyFromDepartment(c.department),
-          department: c.department || "General",
-          lecturer: c.lecturer || "Not Assigned",
-          level: c.level || "300",
-          students: c.students || 0,
-          status: c.status === "Active" ? "Active" : "Draft",
-          isActive: c.status === "Active"
-        }));
+        courses.value = res.data.courses.map(mapApiCourse);
       }
     } catch (err) {
       console.error("Failed to load courses from API:", err);
@@ -259,7 +270,7 @@ onMounted(async () => {
     try {
       const userRes = await getAllUsers();
       if (userRes.data && userRes.data.users) {
-        lecturers.value = userRes.data.users.filter(u => u.role === "lecturer");
+        users.value = userRes.data.users;
       }
     } catch (err) {
       console.error("Failed to load lecturers:", err);
@@ -305,10 +316,10 @@ onMounted(async () => {
       },
     ];
 
-    lecturers.value = [
-      { id: "lec-001", name: "Dr. Folake Adesanya" },
-      { id: "lec-002", name: "Prof. Taiwo Akinwale" },
-      { id: "lec-003", name: "Dr. Yusuf Ibrahim" }
+    users.value = [
+      { id: "lec-001", name: "Dr. Folake Adesanya", role: "lecturer" },
+      { id: "lec-002", name: "Prof. Taiwo Akinwale", role: "lecturer" },
+      { id: "lec-003", name: "Dr. Yusuf Ibrahim", role: "lecturer" }
     ];
   }
 });
@@ -320,7 +331,6 @@ const courseForm = reactive({
   department: "",
   lecturer: "",
   level: "300",
-  students: 0,
   isActive: true,
 });
 
@@ -364,7 +374,6 @@ function resetForm() {
     department: "",
     lecturer: "",
     level: "300",
-    students: 0,
     isActive: true,
   });
 
@@ -390,7 +399,6 @@ function openEditCourse(course) {
     department: course.department,
     lecturer: course.lecturer,
     level: course.level,
-    students: course.students,
     isActive: course.isActive,
   });
 
@@ -412,12 +420,6 @@ function validateCourseForm() {
   if (!courseForm.faculty) return "Faculty selection is required.";
   if (!courseForm.department) return "Department selection is required.";
 
-  const students = Number(courseForm.students);
-
-  if (!Number.isFinite(students) || students < 0) {
-    return "Student count must be a valid positive number.";
-  }
-
   return "";
 }
 
@@ -429,7 +431,6 @@ function buildPayload() {
     department: sanitizeText(courseForm.department),
     lecturer: sanitizeText(courseForm.lecturer),
     level: sanitizeText(courseForm.level),
-    students: Number(courseForm.students),
     isActive: Boolean(courseForm.isActive),
     status: courseForm.isActive ? "Active" : "Draft",
   };
@@ -454,7 +455,6 @@ async function handleSaveCourse() {
           department: payload.department,
           lecturer: payload.lecturer,
           level: payload.level,
-          students: payload.students,
           status: payload.isActive ? "Active" : "Draft"
         };
         await editCourse(editingCourseId.value, backendPayload);
@@ -465,7 +465,6 @@ async function handleSaveCourse() {
           department: payload.department,
           lecturer: payload.lecturer,
           level: payload.level,
-          students: payload.students,
           status: payload.isActive ? "Active" : "Draft"
         };
         await createCourse(backendPayload);
@@ -474,18 +473,7 @@ async function handleSaveCourse() {
       // Re-fetch courses from backend
       const res = await getCourses();
       if (res.data && res.data.courses) {
-        courses.value = res.data.courses.map(c => ({
-          id: c._id,
-          code: c.courseCode,
-          title: c.title,
-          faculty: getFacultyFromDepartment(c.department),
-          department: c.department || "General",
-          lecturer: c.lecturer || "Not Assigned",
-          level: c.level || "300",
-          students: c.students || 0,
-          status: c.status === "Active" ? "Active" : "Draft",
-          isActive: c.status === "Active"
-        }));
+        courses.value = res.data.courses.map(mapApiCourse);
       }
       closeModal();
     } catch (err) {
