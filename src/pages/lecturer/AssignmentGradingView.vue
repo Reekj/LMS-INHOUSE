@@ -28,7 +28,7 @@
         <section class="submitted-work-card">
           <h2>SUBMITTED WORK</h2>
 
-          <h3>{{ submission.fileName || assignment.title }}</h3>
+          <h3>{{ submission.fileName || (hasTextAnswer ? "Typed answer" : assignment.title) }}</h3>
 
           <div class="submission-divider"></div>
 
@@ -36,8 +36,15 @@
             Submitted by {{ submission.submittedBy || submission.studentName }}
             <template v-if="submission.submittedAt"> on {{ submission.submittedAt }}</template>.
           </p>
-          <p v-if="!hasFileLinks" class="submitted-section file-unavailable">
+          <div v-if="hasTextAnswer" class="text-answer">
+            <h4>Student's answer</h4>
+            <p>{{ submission.textAnswer }}</p>
+          </div>
+          <p v-if="submission.fileName && !hasFileLinks" class="submitted-section file-unavailable">
             The file can't be opened from here right now. File storage may not be set up on this server.
+          </p>
+          <p v-else-if="!submission.fileName && !hasTextAnswer && submission.status !== 'Pending'" class="submitted-section file-unavailable">
+            Nothing was attached to this submission.
           </p>
         </section>
 
@@ -156,6 +163,8 @@ const feedbackDraft = ref(props.submission.feedback || "");
 const saveMessage = ref("");
 const saveFailed = ref(false);
 const isSaving = ref(false);
+
+const hasTextAnswer = computed(() => Boolean(String(props.submission.textAnswer || "").trim()));
 
 const hasFileLinks = computed(() => Boolean(props.submission.viewUrl && props.submission.downloadUrl));
 
@@ -522,6 +531,34 @@ async function saveGrade() {
   display: inline-flex;
   align-items: center;
   text-decoration: none;
+}
+
+.text-answer {
+  margin-bottom: 20px;
+  padding: 16px 18px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.text-answer h4 {
+  margin: 0 0 10px;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.text-answer p {
+  margin: 0;
+  max-height: 480px;
+  overflow-y: auto;
+  color: #1e293b;
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .file-unavailable {

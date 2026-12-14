@@ -759,7 +759,10 @@ export const useStudentStore = defineStore("student", {
               instructions: a.description || "No assignment instruction provided.",
               fileTypes: "PDF, DOCX",
               maxSize: "10 MB",
+              submissionType: a.submissionType || "File Upload",
+              mySubmission: a.mySubmission || null,
               comments: "",
+              textAnswerDraft: "",
               submittedFileName: "",
               feedback: "",
               studentGroupStatus: a.isGroupAssignment ? "none" : null,
@@ -776,17 +779,28 @@ export const useStudentStore = defineStore("student", {
           // Also keep any local submissions/states for assignments that already exist
           const mergedThisCourse = fetched.map((newItem) => {
             const existing = (this.assignments || []).find((e) => String(e.id) === String(newItem.id));
-            if (existing) {
-              return {
-                ...newItem,
-                ...existing,
-                title: newItem.title,
-                instructions: newItem.instructions,
-                due: newItem.due,
-                dueDate: newItem.dueDate,
-              };
+            const merged = existing
+              ? {
+                  ...newItem,
+                  ...existing,
+                  title: newItem.title,
+                  instructions: newItem.instructions,
+                  due: newItem.due,
+                  dueDate: newItem.dueDate,
+                  submissionType: newItem.submissionType,
+                  mySubmission: newItem.mySubmission,
+                }
+              : newItem;
+            // The server's record of what was handed in wins over local state.
+            const mine = newItem.mySubmission;
+            if (mine) {
+              merged.status = mine.score != null ? "Graded" : "Submitted";
+              merged.score = mine.score != null ? mine.score : "";
+              merged.feedback = mine.feedback || merged.feedback || "";
+              merged.submittedFileName = mine.fileName || "";
+              merged.submittedAt = mine.submittedAt || merged.submittedAt;
             }
-            return newItem;
+            return merged;
           });
 
           this.assignments = [...mergedThisCourse, ...otherCoursesAssignments];
@@ -899,7 +913,8 @@ export const useStudentStore = defineStore("student", {
     saveSubmissionDraft(assignmentId, payload) {
       const assignment = this.assignments.find((item) => item.id === assignmentId);
       if (!assignment) return { success: false, message: "Assignment not found." };
-      assignment.comments = sanitizeLongText(payload.comments);
+      // Vue escapes text when rendering, so a draft is kept as typed.
+      assignment.textAnswerDraft = String(payload.textAnswer || "").slice(0, 20000);
       assignment.submittedFileName = sanitizeText(payload.fileName);
       assignment.draftSaved = true;
       this.persist();
@@ -912,14 +927,25 @@ export const useStudentStore = defineStore("student", {
         if (!assignment) return { success: false, message: "Assignment not found." };
 
         const formData = new FormData();
-        formData.append("file", payload.file);
+        if (payload.file) formData.append("file", payload.file);
+        if (payload.textAnswer) formData.append("textAnswer", payload.textAnswer);
 
         const res = await submitAssignment(assignmentId, formData);
         if (res.data && res.data.success) {
-          assignment.comments = sanitizeLongText(payload.comments);
-          assignment.submittedFileName = sanitizeText(payload.fileName);
+          const saved = res.data.submission || {};
+          assignment.mySubmission = {
+            id: saved._id,
+            textAnswer: saved.textAnswer || "",
+            fileName: saved.fileName || payload.fileName || "",
+            viewUrl: saved.viewUrl || "",
+            submittedAt: saved.submittedAt || new Date().toISOString(),
+            score: null,
+            feedback: "",
+          };
+          assignment.textAnswerDraft = "";
+          assignment.submittedFileName = sanitizeText(assignment.mySubmission.fileName);
           assignment.status = "Submitted";
-          assignment.submittedAt = new Date().toISOString();
+          assignment.submittedAt = assignment.mySubmission.submittedAt;
           this.persist();
           return { success: true };
         }

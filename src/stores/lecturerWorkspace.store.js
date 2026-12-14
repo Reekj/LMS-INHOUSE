@@ -186,6 +186,7 @@ function mapApiSubmission(submission, assignment) {
     score: hasScore ? submission.score : "",
     feedback: submission.feedback || "",
     fileName: submission.fileName || "",
+    textAnswer: submission.textAnswer || "",
     viewUrl: submission.viewUrl || "",
     downloadUrl: submission.downloadUrl || "",
   };

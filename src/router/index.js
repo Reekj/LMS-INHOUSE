@@ -45,6 +45,10 @@ const routes = [
         component: () => import("../pages/admin/Faculties.vue"),
       },
       {
+        path: "unenroll-requests",
+        component: () => import("../pages/admin/UnenrollRequests.vue"),
+      },
+      {
         path: "analytics",
         component: () => import("../pages/admin/Analytics.vue"),
       },
