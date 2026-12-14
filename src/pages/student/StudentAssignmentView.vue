@@ -82,13 +82,55 @@
             </template>
           </section>
 
+          <section v-if="mySubmission" class="submission-box submitted-work">
+            <h2>Your Submission</h2>
+            <p class="submitted-meta">
+              Submitted {{ formatSubmittedAt(mySubmission.submittedAt) }}
+              <template v-if="assignment.type === 'group'"> by your group</template>
+            </p>
+
+            <div v-if="mySubmission.textAnswer" class="submitted-answer">
+              <h3>Your answer</h3>
+              <p>{{ mySubmission.textAnswer }}</p>
+            </div>
+
+            <div v-if="mySubmission.fileName" class="submitted-file">
+              <FileCheck2 :size="17" />
+              <a v-if="mySubmission.viewUrl" :href="mySubmission.viewUrl" target="_blank" rel="noopener">
+                {{ mySubmission.fileName }}
+              </a>
+              <span v-else>{{ mySubmission.fileName }}</span>
+            </div>
+
+            <div v-if="mySubmission.score != null || mySubmission.feedback" class="submitted-grade">
+              <strong v-if="mySubmission.score != null">
+                Score: {{ mySubmission.score }}/{{ assignment.maxScore }}
+              </strong>
+              <p v-if="mySubmission.feedback">Lecturer feedback: {{ mySubmission.feedback }}</p>
+            </div>
+
+            <p v-if="successMessage" class="success-message">{{ successMessage }}</p>
+          </section>
+
           <section
-            v-if="assignment.type === 'individual' || assignment.isLeader"
+            v-else-if="assignment.type === 'individual' || assignment.isLeader"
             class="submission-box"
           >
             <h2>Submit Assignment</h2>
 
+            <label v-if="needsText" class="form-label answer-label">
+              Your Answer
+              <textarea
+                v-model="textAnswer"
+                class="answer-box"
+                maxlength="20000"
+                placeholder="Type your answer here..."
+              ></textarea>
+              <small class="answer-count">{{ textAnswer.trim().length }}/20000 characters</small>
+            </label>
+
             <button
+              v-if="needsFile"
               type="button"
               class="upload-zone"
               :class="{ active: selectedFileName || assignment.submittedFileName }"
@@ -104,21 +146,13 @@
             </button>
 
             <input
+              v-if="needsFile"
               ref="fileInput"
               type="file"
               hidden
               accept=".pdf,.doc,.docx"
               @change="handleFileSelect"
             />
-
-            <label class="form-label">
-              Comments
-              <textarea
-                v-model.trim="comments"
-                class="comment-box"
-                placeholder="Add a comment for your lecturer..."
-              ></textarea>
-            </label>
 
             <p v-if="errorMessage" class="error-message">{{ errorMessage }}</p>
             <p v-if="successMessage" class="success-message">{{ successMessage }}</p>
@@ -128,8 +162,8 @@
                 Save Draft
               </button>
 
-              <button type="button" class="submit-btn" @click="submitAssignment">
-                Submit Assignment
+              <button type="button" class="submit-btn" :disabled="isSubmitting" @click="submitAssignment">
+                {{ isSubmitting ? "Submitting..." : "Submit Assignment" }}
               </button>
             </div>
           </section>
@@ -141,14 +175,21 @@
           <h2>Submission Requirements</h2>
 
           <div class="requirement-row">
-            <span>File Types</span>
-            <strong>{{ assignment.fileTypes }}</strong>
+            <span>Submission Type</span>
+            <strong>{{ assignment.submissionType || "File Upload" }}</strong>
           </div>
 
-          <div class="requirement-row">
-            <span>Max Size</span>
-            <strong>{{ assignment.maxSize }}</strong>
-          </div>
+          <template v-if="needsFile">
+            <div class="requirement-row">
+              <span>File Types</span>
+              <strong>{{ assignment.fileTypes }}</strong>
+            </div>
+
+            <div class="requirement-row">
+              <span>Max Size</span>
+              <strong>{{ assignment.maxSize }}</strong>
+            </div>
+          </template>
 
           <div class="requirement-row">
             <span>Score</span>
@@ -240,7 +281,8 @@ const group = computed(() =>
 const fileInput = ref(null);
 const selectedFile = ref(null);
 const selectedFileName = ref("");
-const comments = ref("");
+const textAnswer = ref("");
+const isSubmitting = ref(false);
 const errorMessage = ref("");
 const successMessage = ref("");
 const joinModalOpen = ref(false);
@@ -277,6 +319,27 @@ const previousSubmissions = computed(() =>
   )
 );
 
+// Mirrors the lecturer's "Submission Type": File Upload, Text Entry, or both.
+const submissionRules = computed(() => {
+  const type = String(assignment.value?.submissionType || "File Upload").toLowerCase();
+  const text = type.includes("text");
+  return { text, file: !text || type.includes("file") };
+});
+const needsText = computed(() => submissionRules.value.text);
+const needsFile = computed(() => submissionRules.value.file);
+const mySubmission = computed(() => assignment.value?.mySubmission || null);
+
+function formatSubmittedAt(value) {
+  if (!value) return "";
+  return new Date(value).toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 const statusClass = computed(() => {
   if (assignment.value?.status === "Graded") return "graded";
   if (assignment.value?.status === "Submitted") return "submitted";
@@ -287,8 +350,16 @@ watch(
   assignment,
   (value) => {
     if (!value) return;
-    comments.value = value.comments || "";
     selectedFileName.value = "";
+  },
+  { immediate: true }
+);
+
+// Load a saved draft only when opening a different assignment, not on every refresh.
+watch(
+  () => assignment.value?.id,
+  () => {
+    textAnswer.value = assignment.value?.textAnswerDraft || "";
   },
   { immediate: true }
 );
@@ -336,7 +407,7 @@ function saveDraft() {
   if (!assignment.value) return;
 
   const result = studentStore.saveSubmissionDraft(assignment.value.id, {
-    comments: comments.value,
+    textAnswer: textAnswer.value,
     fileName: selectedFileName.value || assignment.value.submittedFileName,
   });
 
@@ -353,17 +424,25 @@ function saveDraft() {
 async function submitAssignment() {
   if (!assignment.value) return;
 
-  if (!selectedFile.value && !assignment.value.submittedFileName) {
+  const answer = textAnswer.value.trim();
+  if (needsText.value && !answer) {
+    errorMessage.value = "Please type your answer before submitting.";
+    successMessage.value = "";
+    return;
+  }
+  if (needsFile.value && !selectedFile.value) {
     errorMessage.value = "Please upload your assignment file.";
     successMessage.value = "";
     return;
   }
 
+  isSubmitting.value = true;
   const result = await studentStore.submitAssignment(assignment.value.id, {
-    comments: comments.value,
-    fileName: selectedFileName.value || assignment.value.submittedFileName,
-    file: selectedFile.value
+    textAnswer: needsText.value ? answer : "",
+    fileName: needsFile.value ? selectedFileName.value : "",
+    file: needsFile.value ? selectedFile.value : null,
   });
+  isSubmitting.value = false;
 
   if (!result.success) {
     errorMessage.value = result.message;
@@ -374,6 +453,7 @@ async function submitAssignment() {
   errorMessage.value = "";
   successMessage.value = "Assignment submitted successfully.";
   selectedFile.value = null;
+  textAnswer.value = "";
 }
 
 async function createGroup() {
@@ -675,10 +755,19 @@ async function copyInviteCode() {
   font-weight: 900;
 }
 
-.comment-box {
+.answer-label {
+  margin-top: 0;
+}
+
+.answer-box {
   width: 100%;
-  min-height: 90px;
+  box-sizing: border-box;
+  min-height: 220px;
   margin-top: 8px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.6;
   border: 1px solid #cbd8ea;
   border-radius: 6px;
   padding: 12px;
@@ -755,6 +844,73 @@ async function copyInviteCode() {
   color: #dc2626;
   font-size: 12px;
   font-weight: 900;
+}
+
+.answer-count {
+  display: block;
+  margin-top: 6px;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.submit-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.submitted-meta {
+  margin: -6px 0 16px;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.submitted-answer {
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.submitted-answer h3 {
+  margin: 0 0 8px;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.submitted-answer p {
+  margin: 0;
+  color: #334155;
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.submitted-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #16a34a;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.submitted-file a {
+  color: #16a34a;
+}
+
+.submitted-grade {
+  margin-top: 14px;
+  color: #334155;
+  font-size: 13px;
+}
+
+.submitted-grade p {
+  margin: 6px 0 0;
+  color: #64748b;
 }
 
 .success-message {

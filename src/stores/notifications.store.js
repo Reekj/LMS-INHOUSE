@@ -24,10 +24,12 @@ const CATEGORY_BY_TYPE = {
   discussion: "Discussions",
   reply: "Discussions",
   announcement: "Announcements",
+  enrollment: "Announcements",
 };
 
 // Where clicking a notification takes the user.
 function linkFor(item, role) {
+  if (item.type === "enrollment") return role === "student" ? "/student/my-courses" : "";
   if (!item.courseId) return "";
   if (role === "student") return `/student/my-courses/${item.courseId}/discussion`;
   if (role === "lecturer") return `/lecturer/courses/${item.courseId}/discussion`;

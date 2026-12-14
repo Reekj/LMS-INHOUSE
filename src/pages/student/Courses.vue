@@ -55,7 +55,18 @@
           <span v-if="course.postTag" class="badge badge-posts">
             {{ course.postTag }}
           </span>
+
+          <span v-if="pendingRequestFor(course)" class="badge badge-pending">
+            Unenroll pending
+          </span>
         </div>
+
+        <p v-if="rejectedRequestFor(course)" class="request-note">
+          Your unenroll request was not approved.
+          <template v-if="rejectedRequestFor(course).adminNote">
+            Admin's note: {{ rejectedRequestFor(course).adminNote }}
+          </template>
+        </p>
 
         <!-- Action Button -->
         <button
@@ -64,6 +75,15 @@
           @click.stop="openCourseWorkspace(course)"
         >
           View Materials
+        </button>
+
+        <button
+          v-if="!pendingRequestFor(course)"
+          type="button"
+          class="unenroll-link"
+          @click.stop="openUnenrollForm(course)"
+        >
+          Request to unenroll
         </button>
       </article>
     </div>
@@ -83,16 +103,54 @@
         <span>Go to Course Catalogue</span>
       </RouterLink>
     </div>
+
+    <p v-if="requestMessage" class="request-success">{{ requestMessage }}</p>
+
+    <AppModal v-model="unenrollForm.open">
+      <form class="unenroll-form" @submit.prevent="submitUnenrollRequest">
+        <h2>Request to unenroll</h2>
+        <p class="unenroll-course">
+          {{ unenrollForm.course?.code }} · {{ unenrollForm.course?.title }}
+        </p>
+        <p class="unenroll-help">
+          Your school admin will review this request. You stay enrolled and keep access to the
+          course until it is approved. Your past submissions and grades are kept.
+        </p>
+
+        <label for="unenroll-reason">Reason for unenrolling</label>
+        <textarea
+          id="unenroll-reason"
+          v-model="unenrollForm.reason"
+          maxlength="1000"
+          rows="5"
+          placeholder="Tell the admin why you want to leave this course..."
+        ></textarea>
+        <small class="unenroll-count">
+          {{ unenrollForm.reason.trim().length }}/1000 · at least 10 characters
+        </small>
+
+        <p v-if="unenrollForm.error" class="unenroll-error">{{ unenrollForm.error }}</p>
+
+        <div class="unenroll-actions">
+          <button type="button" class="cancel-btn" @click="unenrollForm.open = false">Cancel</button>
+          <button type="submit" class="submit-btn" :disabled="unenrollForm.saving">
+            {{ unenrollForm.saving ? "Sending..." : "Send Request" }}
+          </button>
+        </div>
+      </form>
+    </AppModal>
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter, RouterLink } from "vue-router";
 import { BookOpen, Library } from "lucide-vue-next";
 
 import { useStudentStore } from "../../stores/student.store";
 import { useAuthStore } from "../../stores/auth.store";
+import AppModal from "../../components/common/AppModal.vue";
+import { getMyUnenrollRequests, requestUnenroll } from "../../api/unenroll.api";
 
 const router = useRouter();
 const studentStore = useStudentStore();
@@ -168,6 +226,59 @@ const displayCourses = computed(() => {
   });
 });
 
+// Unenroll requests, newest first, so the first match per course is the latest.
+const unenrollRequests = ref([]);
+const requestMessage = ref("");
+const unenrollForm = reactive({ open: false, course: null, reason: "", error: "", saving: false });
+
+function latestRequestFor(course) {
+  return unenrollRequests.value.find((request) => String(request.courseId) === String(course.id));
+}
+
+function pendingRequestFor(course) {
+  const request = latestRequestFor(course);
+  return request?.status === "pending" ? request : null;
+}
+
+function rejectedRequestFor(course) {
+  const request = latestRequestFor(course);
+  return request?.status === "rejected" ? request : null;
+}
+
+async function loadUnenrollRequests() {
+  try {
+    const res = await getMyUnenrollRequests();
+    unenrollRequests.value = res.data?.requests || [];
+  } catch (err) {
+    console.warn("Could not load unenroll requests:", err);
+  }
+}
+
+function openUnenrollForm(course) {
+  Object.assign(unenrollForm, { open: true, course, reason: "", error: "", saving: false });
+}
+
+async function submitUnenrollRequest() {
+  const reason = unenrollForm.reason.trim();
+  if (reason.length < 10) {
+    unenrollForm.error = "Please give a reason of at least 10 characters.";
+    return;
+  }
+
+  unenrollForm.saving = true;
+  unenrollForm.error = "";
+  try {
+    const res = await requestUnenroll(unenrollForm.course.id, reason);
+    unenrollRequests.value = [res.data.request, ...unenrollRequests.value];
+    requestMessage.value = res.data.message || "Request sent.";
+    unenrollForm.open = false;
+  } catch (err) {
+    unenrollForm.error = err.response?.data?.error || "Could not send the request. Please try again.";
+  } finally {
+    unenrollForm.saving = false;
+  }
+}
+
 function openCourseWorkspace(course) {
   const exists = (studentStore.courses || []).some(
     (c) => c.id === course.id || c._id === course.id || c.code === course.code
@@ -195,6 +306,7 @@ function openCourseWorkspace(course) {
 }
 
 onMounted(async () => {
+  loadUnenrollRequests();
   if (authStore.user) {
     await studentStore.fetchStudentDataFromDB(
       authStore.user.id || authStore.user._id,
@@ -398,6 +510,137 @@ onMounted(async () => {
 
 .view-materials-btn:hover {
   background: var(--card-theme-hover);
+}
+
+/* Unenroll request */
+.badge-pending {
+  border: 1px solid #fde68a;
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.request-note {
+  margin: -10px 0 16px;
+  color: #92400e;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.unenroll-link {
+  margin-top: 10px;
+  border: none;
+  background: none;
+  color: #64748b;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.unenroll-link:hover {
+  color: #dc2626;
+}
+
+.request-success {
+  margin: 20px 0 0;
+  color: #16a34a;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.unenroll-form h2 {
+  margin: 0 0 6px;
+  color: #111827;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.unenroll-course {
+  margin: 0 0 14px;
+  color: #334155;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.unenroll-help {
+  margin: 0 0 18px;
+  color: #64748b;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.unenroll-form label {
+  display: block;
+  margin-bottom: 8px;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.unenroll-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  color: #0f172a;
+  font: inherit;
+  font-size: 14px;
+  resize: vertical;
+  outline: none;
+}
+
+.unenroll-form textarea:focus {
+  border-color: #16a34a;
+}
+
+.unenroll-count {
+  display: block;
+  margin-top: 6px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.unenroll-error {
+  margin: 12px 0 0;
+  color: #dc2626;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.unenroll-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.cancel-btn,
+.submit-btn {
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cancel-btn {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+}
+
+.submit-btn {
+  border: none;
+  background: #16a34a;
+  color: #ffffff;
+}
+
+.submit-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 /* Empty State */

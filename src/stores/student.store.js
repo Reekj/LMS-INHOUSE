@@ -110,7 +110,6 @@ function timeToMinutes(value) {
 
 // Lectures (not tests) from the student's own courses over the next 7 days.
 function buildTimetable(calendarEvents, courses) {
-  const lectures = calendarEvents.filter((event) => event.type !== "test");
   const colorByCourse = new Map(
     courses.map((course, index) => [course.code, TIMETABLE_COLORS[index % TIMETABLE_COLORS.length]])
   );
@@ -120,18 +119,23 @@ function buildTimetable(calendarEvents, courses) {
   for (let offset = 0; offset < 7; offset += 1) {
     const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset);
     const dateKey = toDateKey(day);
-    eventsForDate(lectures, dateKey)
+    eventsForDate(calendarEvents, dateKey)
       .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime))
       .forEach((event) => {
+        const isTest = event.type === "test";
         rows.push({
           id: event.id,
           day: WEEKDAYS[day.getDay()],
           date: `${String(day.getDate()).padStart(2, "0")}/${String(day.getMonth() + 1).padStart(2, "0")}`,
           time: event.startTime,
           courseCode: event.courseCode,
-          title: event.courseTitle || event.fullTitle,
-          venue: [event.fullTitle, event.location].filter(Boolean).join(" · "),
+          // A test is named by its own title; a lecture by its course.
+          title: isTest ? event.fullTitle : event.courseTitle || event.fullTitle,
+          venue: isTest
+            ? ["Test", event.location].filter(Boolean).join(" · ")
+            : [event.fullTitle, event.location].filter(Boolean).join(" · "),
           color: colorByCourse.get(event.courseCode) || "blue",
+          isTest,
         });
       });
   }
@@ -545,7 +549,12 @@ export const useStudentStore = defineStore("student", {
           }))
           .sort((a, b) => a.date.localeCompare(b.date));
 
-        this.timetable = buildTimetable(calendarEvents, this.courses);
+        // Timetable: lectures plus the tests still to be taken.
+        const pendingTestIds = new Set(this.tests.map((test) => `test-${test.id}`));
+        const pendingTestEvents = this.calendarEvents.filter(
+          (event) => event.type === "test" && pendingTestIds.has(event.id)
+        );
+        this.timetable = buildTimetable([...calendarEvents, ...pendingTestEvents], this.courses);
         this.deadlines = buildDeadlines(this.tests, this.assignments);
         this.persist();
       } catch (err) {
@@ -750,7 +759,10 @@ export const useStudentStore = defineStore("student", {
               instructions: a.description || "No assignment instruction provided.",
               fileTypes: "PDF, DOCX",
               maxSize: "10 MB",
+              submissionType: a.submissionType || "File Upload",
+              mySubmission: a.mySubmission || null,
               comments: "",
+              textAnswerDraft: "",
               submittedFileName: "",
               feedback: "",
               studentGroupStatus: a.isGroupAssignment ? "none" : null,
@@ -767,17 +779,28 @@ export const useStudentStore = defineStore("student", {
           // Also keep any local submissions/states for assignments that already exist
           const mergedThisCourse = fetched.map((newItem) => {
             const existing = (this.assignments || []).find((e) => String(e.id) === String(newItem.id));
-            if (existing) {
-              return {
-                ...newItem,
-                ...existing,
-                title: newItem.title,
-                instructions: newItem.instructions,
-                due: newItem.due,
-                dueDate: newItem.dueDate,
-              };
+            const merged = existing
+              ? {
+                  ...newItem,
+                  ...existing,
+                  title: newItem.title,
+                  instructions: newItem.instructions,
+                  due: newItem.due,
+                  dueDate: newItem.dueDate,
+                  submissionType: newItem.submissionType,
+                  mySubmission: newItem.mySubmission,
+                }
+              : newItem;
+            // The server's record of what was handed in wins over local state.
+            const mine = newItem.mySubmission;
+            if (mine) {
+              merged.status = mine.score != null ? "Graded" : "Submitted";
+              merged.score = mine.score != null ? mine.score : "";
+              merged.feedback = mine.feedback || merged.feedback || "";
+              merged.submittedFileName = mine.fileName || "";
+              merged.submittedAt = mine.submittedAt || merged.submittedAt;
             }
-            return newItem;
+            return merged;
           });
 
           this.assignments = [...mergedThisCourse, ...otherCoursesAssignments];
@@ -890,7 +913,8 @@ export const useStudentStore = defineStore("student", {
     saveSubmissionDraft(assignmentId, payload) {
       const assignment = this.assignments.find((item) => item.id === assignmentId);
       if (!assignment) return { success: false, message: "Assignment not found." };
-      assignment.comments = sanitizeLongText(payload.comments);
+      // Vue escapes text when rendering, so a draft is kept as typed.
+      assignment.textAnswerDraft = String(payload.textAnswer || "").slice(0, 20000);
       assignment.submittedFileName = sanitizeText(payload.fileName);
       assignment.draftSaved = true;
       this.persist();
@@ -903,14 +927,25 @@ export const useStudentStore = defineStore("student", {
         if (!assignment) return { success: false, message: "Assignment not found." };
 
         const formData = new FormData();
-        formData.append("file", payload.file);
+        if (payload.file) formData.append("file", payload.file);
+        if (payload.textAnswer) formData.append("textAnswer", payload.textAnswer);
 
         const res = await submitAssignment(assignmentId, formData);
         if (res.data && res.data.success) {
-          assignment.comments = sanitizeLongText(payload.comments);
-          assignment.submittedFileName = sanitizeText(payload.fileName);
+          const saved = res.data.submission || {};
+          assignment.mySubmission = {
+            id: saved._id,
+            textAnswer: saved.textAnswer || "",
+            fileName: saved.fileName || payload.fileName || "",
+            viewUrl: saved.viewUrl || "",
+            submittedAt: saved.submittedAt || new Date().toISOString(),
+            score: null,
+            feedback: "",
+          };
+          assignment.textAnswerDraft = "";
+          assignment.submittedFileName = sanitizeText(assignment.mySubmission.fileName);
           assignment.status = "Submitted";
-          assignment.submittedAt = new Date().toISOString();
+          assignment.submittedAt = assignment.mySubmission.submittedAt;
           this.persist();
           return { success: true };
         }

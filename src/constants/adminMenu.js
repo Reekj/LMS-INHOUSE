@@ -3,6 +3,7 @@ import {
   Users,
   BookOpen,
   Building2,
+  UserMinus,
   BarChart3,
   Settings,
 } from "lucide-vue-next";
@@ -27,6 +28,11 @@ export const adminMenu = [
     label: "Faculties & Departments",
     icon: Building2,
     path: "/admin/faculties",
+  },
+  {
+    label: "Unenroll Requests",
+    icon: UserMinus,
+    path: "/admin/unenroll-requests",
   },
   {
     label: "Analytics",
